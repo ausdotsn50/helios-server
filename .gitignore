@@ -13,5 +13,16 @@ IMPLEMENTATION_SPEC.md
 RUNBOOK.md
 CHANGELOG.md
 
-# local docs (not for the repo)
+# Matt Pocock skills adding in author local repo for 
+# codebase refinement/cleanup for better organization in adding Issues 
+# local docs 
 docs/
+
+# local agent setup 
+CLAUDE.local.md
+.scratch/
+/GLOSSARY.md
+/GLOSSARY-MAP.md
+.agents/
+.claude/
+skills-lock.json
