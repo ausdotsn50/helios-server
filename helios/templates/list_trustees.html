@@ -11,8 +11,13 @@
     When it's time to decrypt, each trustee needs to provide their secret key.
 </p>
 
+{% if election.crypto_scheme == 'paillier' %}
+{% include "_paillier_trust_note.html" %}
+{% endif %}
+
 {% if not election.frozen_at %}
 
+{% if election.crypto_scheme != 'paillier' %}
 <p>
   Helios is automatically your first trustee and will handle its keypair generation and decryption automatically.<br />
   You may add additional trustees if you want, and you can even remove the Helios trustee.<br />
@@ -23,6 +28,10 @@
 <p>
     [ <a onclick="return(confirm('Adding your own trustee requires a good bit more work to tally the election.\nYou will need to have trustees generate keypairs and safeguard their secret key.\n\nIf you are not sure what that means, we strongly recommend\nclicking Cancel and letting Helios tally the election for you.'));" href="{% url "election@trustees@new" election.uuid %}">add a trustee</a> ]
 </p>
+{% endif %}
+{% endif %}
+
+{% if admin_p %}
 {% if not election.has_helios_trustee %}
 <p>
     <a href="{% url "election@trustees@add-helios" election.uuid %}">add Helios as a trustee</a>
