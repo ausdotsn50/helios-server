@@ -1765,6 +1765,134 @@ class CrossImplementationTests(unittest.TestCase):
     self.assertEqual(set(c.to_dict()), set(js_ct))
 
 
+class TallyVerifierTests(TestCase):
+  """
+  The "verify election tally" checks, run by Node on what an auditor's browser
+  would download: a real election, voted, tallied, decrypted and released,
+  whose public data is fetched from the same URLs the verifier page reads.
+  """
+
+  fixtures = ['users.json']
+
+  def setUp(self):
+    import shutil
+
+    if not shutil.which('node'):
+      self.skipTest('node not available')
+
+  def _published_election(self, scheme):
+    """Ballots for A, A+B, C and A+C; the result is A=3, B=1, C=2."""
+    from helios.models import CastVote, Election, Voter
+    from helios.views import crypto_params_for
+    from helios.workflows.homomorphic import EncryptedVote
+    from helios_auth.models import User
+    import uuid as uuid_mod
+
+    e = Election.objects.create(
+      admin=User.objects.get(user_id='ben@adida.net', user_type='google'),
+      uuid=str(uuid_mod.uuid4()), short_name=f'verify-{scheme}',
+      name=f'{scheme} verifier test', description='',
+      election_type='election', crypto_scheme=scheme,
+      cast_url='http://localhost/cast')
+    e.generate_trustee(crypto_params_for(e))
+    e.questions = [{
+      'answers': ['A', 'B', 'C'], 'answer_urls': [None] * 3,
+      'max': 2, 'min': 0, 'question': 'pick up to 2',
+      'short_name': 'q1', 'tally_type': 'homomorphic',
+      'result_type': 'absolute', 'choice_type': 'approval'}]
+    e.openreg = True
+    e.save()
+    e.freeze()
+
+    voters = []
+    for i, answer in enumerate([[0], [0, 1], [2], [0, 2]]):
+      voter = Voter.objects.create(
+        election=e, uuid=f'{scheme}-voter-{i}', voter_login_id=f'v{i}',
+        voter_name=f'Voter {i}', voter_email=f'v{i}@example.com')
+      vote = EncryptedVote.fromElectionAndAnswers(e, [answer])
+      cv = CastVote(voter=voter, vote=vote, vote_hash=vote.hash,
+                    cast_at=datetime.datetime.utcnow())
+      cv.save()
+      voter.store_vote(cv)
+      voters.append(voter)
+
+    e.compute_tally()
+    e.helios_trustee_decrypt()
+    e.combine_decryptions()
+    e.release_result()
+    e.save()
+
+    base = f'/helios/elections/{e.uuid}'
+
+    def fetch(path):
+      response = self.client.get(base + path)
+      self.assertEqual(response.status_code, 200, path)
+      return response.content.decode()
+
+    return {
+      'election': fetch(''),
+      'ballots': [json.loads(fetch(f'/ballots/{v.uuid}/last')) for v in voters],
+      'trustees': json.loads(fetch('/trustees/')),
+      'result': json.loads(fetch('/result')),
+    }
+
+  def _verify(self, published):
+    verdict = _run_node_bridge(self, 'verify_election.js', published)
+    return verdict['verified'], '\n'.join(verdict['log'])
+
+  @staticmethod
+  def _bump(proof):
+    proof['response'] = str(int(proof['response']) + 1)
+
+  def test_a_correct_elgamal_election_verifies(self):
+    published = self._published_election('elgamal')
+    self.assertEqual(published['result'], [[3, 1, 2]])
+
+    verified, log = self._verify(published)
+    self.assertTrue(verified, log)
+
+  def test_ballots_are_checked_before_the_result_is_released(self):
+    """
+    While voting is open, or before the admin releases the result, the
+    result is not published. Auditors can still check every ballot cast.
+    """
+    published = self._published_election('elgamal')
+    published['result'] = None
+    published['trustees'] = None
+
+    verdict = _run_node_bridge(self, 'verify_election.js', published)
+    log = '\n'.join(verdict['log'])
+    self.assertTrue(verdict['ballots_verified'], log)
+    self.assertIn('Voter #4', log)
+    self.assertNotIn('FAIL', log)
+
+  def test_a_tampered_ballot_proof_fails(self):
+    published = self._published_election('elgamal')
+    self._bump(published['ballots'][0]['vote']['answers'][0]['individual_proofs'][0][0])
+
+    verified, log = self._verify(published)
+    self.assertFalse(verified, log)
+    self.assertIn('Question #1, Option #1 -- FAIL', log)
+
+  def test_a_tampered_decryption_proof_fails(self):
+    published = self._published_election('elgamal')
+    self._bump(published['trustees'][0]['decryption_proofs'][0][0])
+
+    verified, log = self._verify(published)
+    self.assertFalse(verified, log)
+    self.assertIn('decryption factor does not verify', log)
+
+  def test_a_result_that_is_not_the_decryption_fails(self):
+    published = self._published_election('elgamal')
+    published['result'][0][0] = 4   # three ballots chose A
+
+    verified, log = self._verify(published)
+    self.assertFalse(verified, log)
+    # the decryption is honest; it is the published count that is wrong
+    trustee = published['trustees'][0]['email']
+    self.assertIn(f'COUNT = 4\n-- Trustee {trustee}: decryption factor verifies\n-FAIL', log)
+
+
 class ElectionIntegrationTests(TestCase):
   """
   The scheme reaches the model and view layers. Includes test 16's model and

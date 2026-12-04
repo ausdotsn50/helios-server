@@ -1,5 +1,6 @@
 /*
- * Load Helios's own booth cryptography under Node.
+ * Load Helios's own booth cryptography, and the tally verifier's scripts,
+ * under Node.
  *
  * Test 9 (cross-implementation agreement) needs to run the SAME JavaScript a
  * voter's browser runs, not a reimplementation of it. These files are plain
@@ -67,11 +68,10 @@ function createGlobal() {
   return g;
 }
 
-function createBoothContext(extraScripts) {
-  const context = createGlobal();
-
-  for (const rel of SCRIPTS.concat(extraScripts || [])) {
-    const file = path.join(BOOTH, rel);
+// Evaluate scripts, given relative to root, into the context in order.
+function loadScripts(context, root, scripts) {
+  for (const rel of scripts) {
+    const file = path.join(root, rel);
     const code = fs.readFileSync(file, 'utf8');
     try {
       vm.runInContext(code, context, {filename: file});
@@ -79,6 +79,11 @@ function createBoothContext(extraScripts) {
       throw new Error(`failed loading ${rel}: ${e.message}`);
     }
   }
+}
+
+function createBoothContext(extraScripts) {
+  const context = createGlobal();
+  loadScripts(context, BOOTH, SCRIPTS.concat(extraScripts || []));
 
   // Seed sjcl's generator, or Random.getRandomInteger throws
   // "generator isn't seeded".
@@ -121,4 +126,31 @@ function createBundleContext(bundleName) {
   return context;
 }
 
-module.exports = {createBoothContext, createBundleContext, BOOTH};
+/*
+ * Load the tally verifier's own scripts, in the order verify.html loads them
+ * (minus the jQuery it uses only to fetch data and print), plus the extra
+ * scripts given relative to heliosverifier/.
+ */
+const VERIFIER = path.resolve(__dirname, '..', '..', 'heliosverifier');
+
+const VERIFIER_SCRIPTS = [
+  'js/jscrypto/jsbn.js',
+  'js/jscrypto/jsbn2.js',
+  'js/jscrypto/sjcl.js',
+  'js/underscore-min.js',
+  'js/jscrypto/class.js',
+  'js/jscrypto/bigint.js',
+  'js/jscrypto/random.js',
+  'js/jscrypto/elgamal.js',
+  'js/jscrypto/sha1.js',
+  'js/jscrypto/sha2.js',
+  'js/jscrypto/helios.js',
+];
+
+function createVerifierContext(extraScripts) {
+  const context = createGlobal();
+  loadScripts(context, VERIFIER, VERIFIER_SCRIPTS.concat(extraScripts || []));
+  return context;
+}
+
+module.exports = {createBoothContext, createBundleContext, createVerifierContext, BOOTH};
