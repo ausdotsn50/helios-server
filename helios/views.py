@@ -51,6 +51,9 @@ ELGAMAL_PARAMS_LD_OBJECT = datatypes.LDObject.instantiate(ELGAMAL_PARAMS, dataty
 
 # Paillier has no fixed public parameters -- there is no analogue of the
 # hardcoded (p, q, g) above, because every keypair needs two fresh primes.
+#
+# key_size is the size of EACH prime, not of the key: 1024-bit p and q give a
+# 2048-bit modulus n, the same width as the ElGamal p above.
 PAILLIER_PARAMS = paillier.Paillier()
 PAILLIER_PARAMS.key_size = 1024
 

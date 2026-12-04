@@ -16,6 +16,7 @@ import statistics
 import unittest
 
 from django.test import TestCase
+import django_webtest
 
 from helios import datatypes, utils
 from helios.crypto import utils as cryptoutils
@@ -2046,55 +2047,6 @@ class ElectionIntegrationTests(TestCase):
         self.assertEqual(e.result, [[1, 0]])
         self.assertTrue(e.get_helios_trustee().verify_decryption_proofs())
 
-  def test_election_form_carries_the_ablations(self):
-    from helios.forms import ElectionForm
-
-    form = ElectionForm(data={
-      'short_name': 'abl-form', 'name': 'Ablation', 'description': '',
-      'election_type': 'election', 'crypto_scheme': 'paillier',
-      'paillier_use_crt_proofs': '0'})
-    self.assertTrue(form.is_valid(), form.errors)
-    self.assertFalse(form.cleaned_data['paillier_use_crt_proofs'])
-
-  def test_ablation_flags_parse_every_falsey_spelling(self):
-    """
-    Regression: posting '0' to turn a flag OFF used to turn it ON.
-
-    forms.BooleanField's CheckboxInput recognises only "true"/"false" and
-    otherwise returns bool(value), and bool('0') is True -- with the form still
-    reporting valid. The CRT flag is therefore parsed from the raw post.
-    """
-    from helios.forms import ElectionForm
-
-    base = {'short_name': 'x', 'name': 'X', 'description': '',
-            'election_type': 'election', 'crypto_scheme': 'paillier'}
-
-    for spelling in ('0', 'false', 'False', '', 'off', 'no'):
-      form = ElectionForm(data={**base, 'paillier_use_crt_proofs': spelling})
-      self.assertTrue(form.is_valid(), form.errors)
-      self.assertFalse(form.cleaned_data['paillier_use_crt_proofs'],
-                       f'{spelling!r} should disable CRT proofs')
-
-    for spelling in ('1', 'true', 'True', 'on', 'yes'):
-      form = ElectionForm(data={**base, 'paillier_use_crt_proofs': spelling})
-      self.assertTrue(form.is_valid(), form.errors)
-      self.assertTrue(form.cleaned_data['paillier_use_crt_proofs'],
-                      f'{spelling!r} should enable CRT proofs')
-
-  def test_crt_proofs_defaults_true_when_the_field_is_absent(self):
-    """
-    An unchecked HTML checkbox submits nothing, which Django reads as False.
-    Without the custom clean, a caller that never heard of this field would
-    silently disable an optimization that costs nothing.
-    """
-    from helios.forms import ElectionForm
-
-    form = ElectionForm(data={
-      'short_name': 'abl-absent', 'name': 'Absent', 'description': '',
-      'election_type': 'election', 'crypto_scheme': 'paillier'})
-    self.assertTrue(form.is_valid(), form.errors)
-    self.assertTrue(form.cleaned_data['paillier_use_crt_proofs'])
-
   # --- the whole pipeline, through the model layer -------------------------
 
   def test_paillier_election_freezes_tallies_and_decrypts(self):
@@ -2148,6 +2100,67 @@ class ElectionIntegrationTests(TestCase):
         trustee = e.get_helios_trustee()
         self.assertTrue(trustee.verify_decryption_proofs(),
                         f'{scheme} decryption proofs did not verify')
+
+
+class CreateElectionPageTests(django_webtest.WebTest):
+  """
+  Creating an election through the admin's New election page, as a browser
+  does: a logged-in admin loads the page, fills in its form and submits it.
+  """
+
+  fixtures = ['users.json']
+
+  def setUp(self):
+    from unittest import mock
+
+    from django.conf import settings
+
+    from helios import views
+
+    # small primes keep key generation fast; the size is not under test here
+    patcher = mock.patch.object(views.PAILLIER_PARAMS, 'key_size', 512)
+    patcher.start()
+    self.addCleanup(patcher.stop)
+
+    # log in by giving the browser an admin's session
+    self.client.get('/')
+    session = self.client.session
+    session['user'] = {'type': 'google', 'user_id': 'ben@adida.net'}
+    session.save()
+    self.app.set_cookie(settings.SESSION_COOKIE_NAME, session.session_key)
+
+  def _create_via_page(self, short_name, crypto_scheme):
+    from helios.models import Election
+
+    form = self.app.get('/helios/elections/new').forms['create_election_form']
+    form['short_name'] = short_name
+    form['name'] = short_name
+    form['crypto_scheme'] = crypto_scheme
+    response = form.submit()
+    self.assertEqual(response.status_int, 302, 'the election was not created')
+    return Election.objects.get(short_name=short_name)
+
+  def test_the_chosen_scheme_is_recorded_with_a_matching_trustee_key(self):
+    """
+    The scheme picked in the page's dropdown is the one the election runs
+    under, and the Helios trustee's key, made at creation, belongs to it.
+    """
+    from helios.crypto import elgamal, paillier
+
+    for scheme, key_type in (('paillier', paillier.PaillierPublicKey),
+                             ('elgamal', elgamal.PublicKey)):
+      with self.subTest(scheme=scheme):
+        e = self._create_via_page(f'created-{scheme}', scheme)
+        self.assertEqual(e.crypto_scheme, scheme)
+        self.assertIsInstance(e.get_helios_trustee().public_key, key_type)
+
+  def test_a_paillier_election_uses_crt_decryption_proofs(self):
+    """
+    CRT is how this Paillier implementation decrypts, not an election option:
+    an election created through the page has it on.
+    """
+    e = self._create_via_page('created-crt', 'paillier')
+    self.assertTrue(e.paillier_use_crt_proofs)
 
 
 class BoothLoaderTests(unittest.TestCase):
