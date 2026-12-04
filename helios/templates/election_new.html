@@ -15,9 +15,24 @@
     <table class="pretty">
      {{election_form.as_table}}
      </table>
+  <div id="paillier_trust_note" style="display: none;">
+    {% include "_paillier_trust_note.html" %}
+  </div>
   <div>
   <label for="">&nbsp;</label><input class="button" type="submit" value="Next &gt;&gt;" id="next_button" />
   </div>
   </form>
+
+<script>
+  (function() {
+    var scheme = document.getElementById('id_crypto_scheme');
+    var note = document.getElementById('paillier_trust_note');
+    function show_note_for_paillier() {
+      note.style.display = (scheme.value == 'paillier') ? 'block' : 'none';
+    }
+    scheme.addEventListener('change', show_note_for_paillier);
+    show_note_for_paillier();
+  })();
+</script>
 
 {% endblock %}

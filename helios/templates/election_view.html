@@ -276,6 +276,10 @@ Anyone can vote in this election.
 <br />Election URL:<br />
 <a href="{{election.url}}">{{election.url}}</a>
 
+<br />
+<br />Encryption scheme:<br />
+<tt style="font-size: 1.3em; font-weight: bold;">{{election.get_crypto_scheme_display}}</tt>
+
 {% if election.frozen_at %}
 <br />
 <br />Election Fingerprint:<br />

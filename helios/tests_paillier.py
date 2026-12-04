@@ -16,6 +16,7 @@ import statistics
 import unittest
 
 from django.test import TestCase
+import django_webtest
 
 from helios import datatypes, utils
 from helios.crypto import utils as cryptoutils
@@ -1764,6 +1765,155 @@ class CrossImplementationTests(unittest.TestCase):
     self.assertEqual(set(c.to_dict()), set(js_ct))
 
 
+class TallyVerifierTests(TestCase):
+  """
+  The "verify election tally" checks, run by Node on what an auditor's browser
+  would download: a real election, voted, tallied, decrypted and released,
+  whose public data is fetched from the same URLs the verifier page reads.
+  """
+
+  fixtures = ['users.json']
+
+  def setUp(self):
+    import shutil
+    from unittest import mock
+
+    from helios import views
+
+    if not shutil.which('node'):
+      self.skipTest('node not available')
+
+    # small primes keep the browser-side checks fast; the size is not under test
+    patcher = mock.patch.object(views.PAILLIER_PARAMS, 'key_size', 512)
+    patcher.start()
+    self.addCleanup(patcher.stop)
+
+  def _published_election(self, scheme):
+    """Ballots for A, A+B, C and A+C; the result is A=3, B=1, C=2."""
+    from helios.models import CastVote, Election, Voter
+    from helios.views import crypto_params_for
+    from helios.workflows.homomorphic import EncryptedVote
+    from helios_auth.models import User
+    import uuid as uuid_mod
+
+    e = Election.objects.create(
+      admin=User.objects.get(user_id='ben@adida.net', user_type='google'),
+      uuid=str(uuid_mod.uuid4()), short_name=f'verify-{scheme}',
+      name=f'{scheme} verifier test', description='',
+      election_type='election', crypto_scheme=scheme,
+      cast_url='http://localhost/cast')
+    e.generate_trustee(crypto_params_for(e))
+    e.questions = [{
+      'answers': ['A', 'B', 'C'], 'answer_urls': [None] * 3,
+      'max': 2, 'min': 0, 'question': 'pick up to 2',
+      'short_name': 'q1', 'tally_type': 'homomorphic',
+      'result_type': 'absolute', 'choice_type': 'approval'}]
+    e.openreg = True
+    e.save()
+    e.freeze()
+
+    voters = []
+    for i, answer in enumerate([[0], [0, 1], [2], [0, 2]]):
+      voter = Voter.objects.create(
+        election=e, uuid=f'{scheme}-voter-{i}', voter_login_id=f'v{i}',
+        voter_name=f'Voter {i}', voter_email=f'v{i}@example.com')
+      vote = EncryptedVote.fromElectionAndAnswers(e, [answer])
+      cv = CastVote(voter=voter, vote=vote, vote_hash=vote.hash,
+                    cast_at=datetime.datetime.utcnow())
+      cv.save()
+      voter.store_vote(cv)
+      voters.append(voter)
+
+    e.compute_tally()
+    e.helios_trustee_decrypt()
+    e.combine_decryptions()
+    e.release_result()
+    e.save()
+
+    base = f'/helios/elections/{e.uuid}'
+
+    def fetch(path):
+      response = self.client.get(base + path)
+      self.assertEqual(response.status_code, 200, path)
+      return response.content.decode()
+
+    return {
+      'election': fetch(''),
+      'ballots': [json.loads(fetch(f'/ballots/{v.uuid}/last')) for v in voters],
+      'trustees': json.loads(fetch('/trustees/')),
+      'result': json.loads(fetch('/result')),
+    }
+
+  def _verify(self, published):
+    verdict = _run_node_bridge(self, 'verify_election.js', published)
+    return verdict['verified'], '\n'.join(verdict['log'])
+
+  @staticmethod
+  def _bump(proof):
+    proof['response'] = str(int(proof['response']) + 1)
+
+  def test_a_correct_elgamal_election_verifies(self):
+    published = self._published_election('elgamal')
+    self.assertEqual(published['result'], [[3, 1, 2]])
+
+    verified, log = self._verify(published)
+    self.assertTrue(verified, log)
+
+  def test_a_correct_paillier_election_verifies(self):
+    published = self._published_election('paillier')
+    self.assertEqual(published['result'], [[3, 1, 2]])
+
+    verified, log = self._verify(published)
+    self.assertTrue(verified, log)
+
+  def test_ballots_are_checked_before_the_result_is_released(self):
+    """
+    While voting is open, or before the admin releases the result, the
+    result is not published. Auditors can still check every ballot cast.
+    """
+    published = self._published_election('elgamal')
+    published['result'] = None
+    published['trustees'] = None
+
+    verdict = _run_node_bridge(self, 'verify_election.js', published)
+    log = '\n'.join(verdict['log'])
+    self.assertTrue(verdict['ballots_verified'], log)
+    self.assertIn('Voter #4', log)
+    self.assertNotIn('FAIL', log)
+
+  def test_a_tampered_ballot_proof_fails(self):
+    for scheme in ('elgamal', 'paillier'):
+      with self.subTest(scheme=scheme):
+        published = self._published_election(scheme)
+        self._bump(published['ballots'][0]['vote']['answers'][0]['individual_proofs'][0][0])
+
+        verified, log = self._verify(published)
+        self.assertFalse(verified, log)
+        self.assertIn('Question #1, Option #1 -- FAIL', log)
+
+  def test_a_tampered_decryption_proof_fails(self):
+    for scheme in ('elgamal', 'paillier'):
+      with self.subTest(scheme=scheme):
+        published = self._published_election(scheme)
+        self._bump(published['trustees'][0]['decryption_proofs'][0][0])
+
+        verified, log = self._verify(published)
+        self.assertFalse(verified, log)
+        self.assertIn('decryption factor does not verify', log)
+
+  def test_a_result_that_is_not_the_decryption_fails(self):
+    for scheme in ('elgamal', 'paillier'):
+      with self.subTest(scheme=scheme):
+        published = self._published_election(scheme)
+        published['result'][0][0] = 4   # three ballots chose A
+
+        verified, log = self._verify(published)
+        self.assertFalse(verified, log)
+        # the decryption is honest; it is the published count that is wrong
+        trustee = published['trustees'][0]['email']
+        self.assertIn(f'COUNT = 4\n-- Trustee {trustee}: decryption factor verifies\n-FAIL', log)
+
+
 class ElectionIntegrationTests(TestCase):
   """
   The scheme reaches the model and view layers. Includes test 16's model and
@@ -2046,55 +2196,6 @@ class ElectionIntegrationTests(TestCase):
         self.assertEqual(e.result, [[1, 0]])
         self.assertTrue(e.get_helios_trustee().verify_decryption_proofs())
 
-  def test_election_form_carries_the_ablations(self):
-    from helios.forms import ElectionForm
-
-    form = ElectionForm(data={
-      'short_name': 'abl-form', 'name': 'Ablation', 'description': '',
-      'election_type': 'election', 'crypto_scheme': 'paillier',
-      'paillier_use_crt_proofs': '0'})
-    self.assertTrue(form.is_valid(), form.errors)
-    self.assertFalse(form.cleaned_data['paillier_use_crt_proofs'])
-
-  def test_ablation_flags_parse_every_falsey_spelling(self):
-    """
-    Regression: posting '0' to turn a flag OFF used to turn it ON.
-
-    forms.BooleanField's CheckboxInput recognises only "true"/"false" and
-    otherwise returns bool(value), and bool('0') is True -- with the form still
-    reporting valid. The CRT flag is therefore parsed from the raw post.
-    """
-    from helios.forms import ElectionForm
-
-    base = {'short_name': 'x', 'name': 'X', 'description': '',
-            'election_type': 'election', 'crypto_scheme': 'paillier'}
-
-    for spelling in ('0', 'false', 'False', '', 'off', 'no'):
-      form = ElectionForm(data={**base, 'paillier_use_crt_proofs': spelling})
-      self.assertTrue(form.is_valid(), form.errors)
-      self.assertFalse(form.cleaned_data['paillier_use_crt_proofs'],
-                       f'{spelling!r} should disable CRT proofs')
-
-    for spelling in ('1', 'true', 'True', 'on', 'yes'):
-      form = ElectionForm(data={**base, 'paillier_use_crt_proofs': spelling})
-      self.assertTrue(form.is_valid(), form.errors)
-      self.assertTrue(form.cleaned_data['paillier_use_crt_proofs'],
-                      f'{spelling!r} should enable CRT proofs')
-
-  def test_crt_proofs_defaults_true_when_the_field_is_absent(self):
-    """
-    An unchecked HTML checkbox submits nothing, which Django reads as False.
-    Without the custom clean, a caller that never heard of this field would
-    silently disable an optimization that costs nothing.
-    """
-    from helios.forms import ElectionForm
-
-    form = ElectionForm(data={
-      'short_name': 'abl-absent', 'name': 'Absent', 'description': '',
-      'election_type': 'election', 'crypto_scheme': 'paillier'})
-    self.assertTrue(form.is_valid(), form.errors)
-    self.assertTrue(form.cleaned_data['paillier_use_crt_proofs'])
-
   # --- the whole pipeline, through the model layer -------------------------
 
   def test_paillier_election_freezes_tallies_and_decrypts(self):
@@ -2148,6 +2249,92 @@ class ElectionIntegrationTests(TestCase):
         trustee = e.get_helios_trustee()
         self.assertTrue(trustee.verify_decryption_proofs(),
                         f'{scheme} decryption proofs did not verify')
+
+
+class ElectionAdminPageTests(django_webtest.WebTest):
+  """
+  The admin's election pages, used as a browser does: a logged-in admin loads
+  a page, fills in its form and submits it.
+  """
+
+  fixtures = ['users.json']
+
+  def setUp(self):
+    from unittest import mock
+
+    from django.conf import settings
+
+    from helios import views
+
+    # small primes keep key generation fast; the size is not under test here
+    patcher = mock.patch.object(views.PAILLIER_PARAMS, 'key_size', 512)
+    patcher.start()
+    self.addCleanup(patcher.stop)
+
+    # log in by giving the browser an admin's session
+    self.client.get('/')
+    session = self.client.session
+    session['user'] = {'type': 'google', 'user_id': 'ben@adida.net'}
+    session.save()
+    self.app.set_cookie(settings.SESSION_COOKIE_NAME, session.session_key)
+
+  def _create_via_new_election_page(self, short_name, crypto_scheme):
+    from helios.models import Election
+
+    form = self.app.get('/helios/elections/new').forms['create_election_form']
+    form['short_name'] = short_name
+    form['name'] = short_name
+    form['crypto_scheme'] = crypto_scheme
+    response = form.submit()
+    self.assertEqual(response.status_int, 302, 'the election was not created')
+    return Election.objects.get(short_name=short_name)
+
+  def test_the_chosen_scheme_is_recorded_with_a_matching_trustee_key(self):
+    """
+    The scheme picked in the page's dropdown is the one the election runs
+    under, and the Helios trustee's key, made at creation, belongs to it.
+    """
+    from helios.crypto import elgamal, paillier
+
+    for scheme, key_type in (('paillier', paillier.PaillierPublicKey),
+                             ('elgamal', elgamal.PublicKey)):
+      with self.subTest(scheme=scheme):
+        e = self._create_via_new_election_page(f'created-{scheme}', scheme)
+        self.assertEqual(e.crypto_scheme, scheme)
+        self.assertIsInstance(e.get_helios_trustee().public_key, key_type)
+
+  def test_a_paillier_election_uses_crt_decryption_proofs(self):
+    """
+    CRT is how this Paillier implementation decrypts, not an election option:
+    an election created through the page has it on.
+    """
+    e = self._create_via_new_election_page('created-crt', 'paillier')
+    self.assertTrue(e.paillier_use_crt_proofs)
+
+  def test_editing_an_election_keeps_its_scheme_and_trustee_key(self):
+    """
+    The crypto scheme is fixed at creation, together with the Helios
+    trustee's key. Saving the edit page must change neither, or the
+    election's scheme and its key would disagree.
+    """
+    from helios.models import Election
+
+    e = self._create_via_new_election_page('edited-paillier', 'paillier')
+    key_before = e.get_helios_trustee().public_key.n
+
+    # the page's own form, plus a scheme it no longer offers -- as an old
+    # copy of the page or a hand-made request would send
+    edit_url = f'/helios/elections/{e.uuid}/edit'
+    form = self.app.get(edit_url).forms['edit_election_form']
+    form['name'] = 'Renamed'
+    response = self.app.post(
+      edit_url, form.submit_fields() + [('crypto_scheme', 'elgamal')])
+    self.assertEqual(response.status_int, 302, 'the edit was not saved')
+
+    e = Election.objects.get(uuid=e.uuid)
+    self.assertEqual(e.name, 'Renamed')
+    self.assertEqual(e.crypto_scheme, 'paillier')
+    self.assertEqual(e.get_helios_trustee().public_key.n, key_before)
 
 
 class BoothLoaderTests(unittest.TestCase):
