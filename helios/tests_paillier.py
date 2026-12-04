@@ -1776,9 +1776,17 @@ class TallyVerifierTests(TestCase):
 
   def setUp(self):
     import shutil
+    from unittest import mock
+
+    from helios import views
 
     if not shutil.which('node'):
       self.skipTest('node not available')
+
+    # small primes keep the browser-side checks fast; the size is not under test
+    patcher = mock.patch.object(views.PAILLIER_PARAMS, 'key_size', 512)
+    patcher.start()
+    self.addCleanup(patcher.stop)
 
   def _published_election(self, scheme):
     """Ballots for A, A+B, C and A+C; the result is A=3, B=1, C=2."""
@@ -1851,6 +1859,13 @@ class TallyVerifierTests(TestCase):
     verified, log = self._verify(published)
     self.assertTrue(verified, log)
 
+  def test_a_correct_paillier_election_verifies(self):
+    published = self._published_election('paillier')
+    self.assertEqual(published['result'], [[3, 1, 2]])
+
+    verified, log = self._verify(published)
+    self.assertTrue(verified, log)
+
   def test_ballots_are_checked_before_the_result_is_released(self):
     """
     While voting is open, or before the admin releases the result, the
@@ -1867,30 +1882,36 @@ class TallyVerifierTests(TestCase):
     self.assertNotIn('FAIL', log)
 
   def test_a_tampered_ballot_proof_fails(self):
-    published = self._published_election('elgamal')
-    self._bump(published['ballots'][0]['vote']['answers'][0]['individual_proofs'][0][0])
+    for scheme in ('elgamal', 'paillier'):
+      with self.subTest(scheme=scheme):
+        published = self._published_election(scheme)
+        self._bump(published['ballots'][0]['vote']['answers'][0]['individual_proofs'][0][0])
 
-    verified, log = self._verify(published)
-    self.assertFalse(verified, log)
-    self.assertIn('Question #1, Option #1 -- FAIL', log)
+        verified, log = self._verify(published)
+        self.assertFalse(verified, log)
+        self.assertIn('Question #1, Option #1 -- FAIL', log)
 
   def test_a_tampered_decryption_proof_fails(self):
-    published = self._published_election('elgamal')
-    self._bump(published['trustees'][0]['decryption_proofs'][0][0])
+    for scheme in ('elgamal', 'paillier'):
+      with self.subTest(scheme=scheme):
+        published = self._published_election(scheme)
+        self._bump(published['trustees'][0]['decryption_proofs'][0][0])
 
-    verified, log = self._verify(published)
-    self.assertFalse(verified, log)
-    self.assertIn('decryption factor does not verify', log)
+        verified, log = self._verify(published)
+        self.assertFalse(verified, log)
+        self.assertIn('decryption factor does not verify', log)
 
   def test_a_result_that_is_not_the_decryption_fails(self):
-    published = self._published_election('elgamal')
-    published['result'][0][0] = 4   # three ballots chose A
+    for scheme in ('elgamal', 'paillier'):
+      with self.subTest(scheme=scheme):
+        published = self._published_election(scheme)
+        published['result'][0][0] = 4   # three ballots chose A
 
-    verified, log = self._verify(published)
-    self.assertFalse(verified, log)
-    # the decryption is honest; it is the published count that is wrong
-    trustee = published['trustees'][0]['email']
-    self.assertIn(f'COUNT = 4\n-- Trustee {trustee}: decryption factor verifies\n-FAIL', log)
+        verified, log = self._verify(published)
+        self.assertFalse(verified, log)
+        # the decryption is honest; it is the published count that is wrong
+        trustee = published['trustees'][0]['email']
+        self.assertIn(f'COUNT = 4\n-- Trustee {trustee}: decryption factor verifies\n-FAIL', log)
 
 
 class ElectionIntegrationTests(TestCase):

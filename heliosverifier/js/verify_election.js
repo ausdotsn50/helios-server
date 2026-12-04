@@ -35,6 +35,64 @@ function pretty_result(result) {
   return result ? "VERIFIED" : "FAIL";
 }
 
+// The published election data does not name its scheme: the booth's key
+// parser already chose the key's type from its fields, so ask the key.
+function is_paillier(election) {
+  return typeof Paillier !== 'undefined' &&
+         election.public_key instanceof Paillier.PublicKey;
+}
+
+// A Paillier election has exactly one trustee, holding the whole key, and no
+// proof of knowledge of its secret key: what can be checked is that the
+// trustee's key is the election's key, the one its decryption proofs and
+// every ballot use.
+function check_paillier_trustee(election, trustees, log) {
+  var ok = true;
+
+  _.each(trustees, function(trustee, i) {
+    log("Trustee #" + (i+1) + ": " + trustee.email);
+    if (trustee.public_key.n.equals(election.public_key.n) &&
+        trustee.public_key.g.equals(election.public_key.g)) {
+      log("-- PK " + trustee.public_key_hash + " -- is the election public key.");
+    } else {
+      log("==== ERROR, PK of trustee " + trustee.email + " is not the election public key");
+      ok = false;
+    }
+    log("");
+  });
+
+  if (trustees.length == 1 && ok) {
+    log("election public key CORRECTLY FORMED");
+  } else {
+    if (trustees.length != 1)
+      log("==== ERROR, a Paillier election has exactly one trustee, found " + trustees.length);
+    ok = false;
+  }
+
+  return ok;
+}
+
+// The Paillier trustee publishes the count itself as its decryption factor,
+// with a proof that the recomputed tally ciphertext decrypts to it.
+function check_paillier_count(election, trustee, tally_ciphertext, q_num, a_num, count, log) {
+  var check = true;
+  var m = trustee.decryption_factors[q_num][a_num];
+  var proof = trustee.decryption_proofs[q_num][a_num];
+
+  if (tally_ciphertext.verifyProof(new Paillier.Plaintext(m, election.public_key), proof,
+                                   Paillier.fiatshamir_challenge_generator)) {
+    log("-- Trustee " + trustee.email + ": decryption factor verifies");
+  } else {
+    log("==== ERROR with Trustee " + trustee.email + ": decryption factor does not verify");
+    check = false;
+  }
+
+  if (!m.equals(BigInt.fromInt(count)))
+    check = false;
+
+  return check;
+}
+
 HELIOS_VERIFIER.check_ballots = function(election_json, cast_votes, log) {
   var overall_result = true;
 
@@ -92,12 +150,27 @@ HELIOS_VERIFIER.check_tally = function(ballots_state, trustees_json, results, lo
     return false;
   }
 
-  var trustees = _.map(trustees_json, function(trustee) { return HELIOS.Trustee.fromJSONObject(trustee); });
+  var trustees = _.map(trustees_json, function(trustee_json) {
+    var trustee = HELIOS.Trustee.fromJSONObject(trustee_json);
+    // the booth's Trustee does not carry the email; the published data does
+    trustee.email = trustee_json.email;
+    return trustee;
+  });
+
+  var paillier = is_paillier(election);
+
+  log("<h3>Trustees</h3>");
+
+  if (paillier) {
+    if (!check_paillier_trustee(election, trustees, log))
+      overall_result = false;
+  } else {
+  // ElGamal: the checks below are upstream's, kept line for line (hence not
+  // re-indented inside this else)
 
   // the public key that we'll check
   var combined_key = 1;
 
-  log("<h3>Trustees</h3>");
   // verify the keys
   _.each(trustees, function(trustee, i) {
     log("Trustee #" + (i+1) + ": " + trustee.email);
@@ -123,13 +196,25 @@ HELIOS_VERIFIER.check_tally = function(ballots_state, trustees_json, results, lo
     overall_result = false;
   }
 
+  }
+
   log("<h3>Tally</h3>");
 
   _.each(tally, function(q, q_num) {
     log("Question #" + (q_num+1) + ": " + election.questions[q_num].short_name);
     _.each(q, function(a, a_num) {
-      var check = true;
       log("Answer #" + (a_num + 1) + ": " + election.questions[q_num].answers[a_num] + " - COUNT = " + results[q_num][a_num]);
+
+      if (paillier) {
+        var paillier_check = trustees.length == 1 &&
+            check_paillier_count(election, trustees[0], a, q_num, a_num, results[q_num][a_num], log);
+        if (!paillier_check)
+          overall_result = false;
+        log("-" + pretty_result(paillier_check));
+        return;
+      }
+
+      var check = true;
 
       var decryption_factors = [];
 

@@ -5,10 +5,6 @@
   <title>Helios Voting System -- Verifier</title>
   <link rel="stylesheet" type="text/css" href="css/booth.css" />
   <link rel="stylesheet" type="text/css" href="css/forms.css" />
-  <script language="javascript" src="js/jscrypto/jsbn.js"></script>
-  <script language="javascript" src="js/jscrypto/jsbn2.js"></script>
-  <script language="javascript" src="js/jscrypto/sjcl.js"></script>
-  <script language="javascript" src="js/underscore-min.js"></script> 
   <script language="javascript" src="js/jquery-1.2.2.min.js"></script>
   <script language="javascript" src="js/jquery-jtemplates.js"></script>
   <script language="javascript" src="js/jquery.query-2.1.5.js"></script>
@@ -16,16 +12,24 @@
 
   <script language="javascript">
     // required for jscrypto library
-    var JSCRYPTO_HOME = document.location.pathname.replace("verify.html", "js/jscrypto");
+    var JSCRYPTO_HOME = "/booth/js/jscrypto";
   </script>
 
-  <script language="javascript" src="js/jscrypto/class.js"></script>  
-  <script language="javascript" src="js/jscrypto/bigint.js"></script>
-  <script language="javascript" src="js/jscrypto/random.js"></script>
-  <script language="javascript" src="js/jscrypto/elgamal.js"></script>
-  <script language="javascript" src="js/jscrypto/sha1.js"></script>
-  <script language="javascript" src="js/jscrypto/sha2.js"></script>
-  <script language="javascript" src="js/jscrypto/helios.js"></script>
+  <!-- the booth's own cryptography, in the order the booth loads it, so that
+       ballots are checked by the same code that made them -->
+  <script language="javascript" src="/booth/js/underscore-min.js"></script>
+  <script language="javascript" src="/booth/js/jscrypto/jsbn.js"></script>
+  <script language="javascript" src="/booth/js/jscrypto/jsbn2.js"></script>
+  <script language="javascript" src="/booth/js/jscrypto/sjcl.js"></script>
+  <script language="javascript" src="/booth/js/jscrypto/class.js"></script>
+  <script language="javascript" src="/booth/js/jscrypto/bigint.js"></script>
+  <script language="javascript" src="/booth/js/jscrypto/random.js"></script>
+  <script language="javascript" src="/booth/js/jscrypto/elgamal.js"></script>
+  <script language="javascript" src="/booth/js/jscrypto/paillier.js"></script>
+  <script language="javascript" src="/booth/js/jscrypto/scheme_adapters.js"></script>
+  <script language="javascript" src="/booth/js/jscrypto/sha1.js"></script>
+  <script language="javascript" src="/booth/js/jscrypto/sha2.js"></script>
+  <script language="javascript" src="/booth/js/jscrypto/helios.js"></script>
   <script language="javascript" src="js/verify_election.js"></script>
 
 <script language="javascript">

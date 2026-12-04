@@ -127,29 +127,16 @@ function createBundleContext(bundleName) {
 }
 
 /*
- * Load the tally verifier's own scripts, in the order verify.html loads them
- * (minus the jQuery it uses only to fetch data and print), plus the extra
- * scripts given relative to heliosverifier/.
+ * The tally verifier: the booth's own scripts, in the same order (verify.html
+ * loads them from the booth, not from a copy), plus the extra scripts given
+ * relative to heliosverifier/.
  */
 const VERIFIER = path.resolve(__dirname, '..', '..', 'heliosverifier');
 
-const VERIFIER_SCRIPTS = [
-  'js/jscrypto/jsbn.js',
-  'js/jscrypto/jsbn2.js',
-  'js/jscrypto/sjcl.js',
-  'js/underscore-min.js',
-  'js/jscrypto/class.js',
-  'js/jscrypto/bigint.js',
-  'js/jscrypto/random.js',
-  'js/jscrypto/elgamal.js',
-  'js/jscrypto/sha1.js',
-  'js/jscrypto/sha2.js',
-  'js/jscrypto/helios.js',
-];
-
 function createVerifierContext(extraScripts) {
   const context = createGlobal();
-  loadScripts(context, VERIFIER, VERIFIER_SCRIPTS.concat(extraScripts || []));
+  loadScripts(context, BOOTH, SCRIPTS);
+  loadScripts(context, VERIFIER, extraScripts || []);
   return context;
 }
 
