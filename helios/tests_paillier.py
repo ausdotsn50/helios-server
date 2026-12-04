@@ -2102,10 +2102,10 @@ class ElectionIntegrationTests(TestCase):
                         f'{scheme} decryption proofs did not verify')
 
 
-class CreateElectionPageTests(django_webtest.WebTest):
+class ElectionAdminPageTests(django_webtest.WebTest):
   """
-  Creating an election through the admin's New election page, as a browser
-  does: a logged-in admin loads the page, fills in its form and submits it.
+  The admin's election pages, used as a browser does: a logged-in admin loads
+  a page, fills in its form and submits it.
   """
 
   fixtures = ['users.json']
@@ -2129,7 +2129,7 @@ class CreateElectionPageTests(django_webtest.WebTest):
     session.save()
     self.app.set_cookie(settings.SESSION_COOKIE_NAME, session.session_key)
 
-  def _create_via_page(self, short_name, crypto_scheme):
+  def _create_via_new_election_page(self, short_name, crypto_scheme):
     from helios.models import Election
 
     form = self.app.get('/helios/elections/new').forms['create_election_form']
@@ -2150,7 +2150,7 @@ class CreateElectionPageTests(django_webtest.WebTest):
     for scheme, key_type in (('paillier', paillier.PaillierPublicKey),
                              ('elgamal', elgamal.PublicKey)):
       with self.subTest(scheme=scheme):
-        e = self._create_via_page(f'created-{scheme}', scheme)
+        e = self._create_via_new_election_page(f'created-{scheme}', scheme)
         self.assertEqual(e.crypto_scheme, scheme)
         self.assertIsInstance(e.get_helios_trustee().public_key, key_type)
 
@@ -2159,8 +2159,33 @@ class CreateElectionPageTests(django_webtest.WebTest):
     CRT is how this Paillier implementation decrypts, not an election option:
     an election created through the page has it on.
     """
-    e = self._create_via_page('created-crt', 'paillier')
+    e = self._create_via_new_election_page('created-crt', 'paillier')
     self.assertTrue(e.paillier_use_crt_proofs)
+
+  def test_editing_an_election_keeps_its_scheme_and_trustee_key(self):
+    """
+    The crypto scheme is fixed at creation, together with the Helios
+    trustee's key. Saving the edit page must change neither, or the
+    election's scheme and its key would disagree.
+    """
+    from helios.models import Election
+
+    e = self._create_via_new_election_page('edited-paillier', 'paillier')
+    key_before = e.get_helios_trustee().public_key.n
+
+    # the page's own form, plus a scheme it no longer offers -- as an old
+    # copy of the page or a hand-made request would send
+    edit_url = f'/helios/elections/{e.uuid}/edit'
+    form = self.app.get(edit_url).forms['edit_election_form']
+    form['name'] = 'Renamed'
+    response = self.app.post(
+      edit_url, form.submit_fields() + [('crypto_scheme', 'elgamal')])
+    self.assertEqual(response.status_int, 302, 'the edit was not saved')
+
+    e = Election.objects.get(uuid=e.uuid)
+    self.assertEqual(e.name, 'Renamed')
+    self.assertEqual(e.crypto_scheme, 'paillier')
+    self.assertEqual(e.get_helios_trustee().public_key.n, key_before)
 
 
 class BoothLoaderTests(unittest.TestCase):

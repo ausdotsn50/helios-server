@@ -40,6 +40,11 @@ class ElectionForm(forms.Form):
   voting_ends_at = DateTimeLocalField(help_text = 'UTC date and time when voting ends',
                                    required=False)
 
+class ElectionEditForm(ElectionForm):
+  # The crypto scheme is fixed at creation: the Helios trustee's key is made
+  # for it then. The edit page shows it read-only instead.
+  crypto_scheme = None
+
 class ElectionTimeExtensionForm(forms.Form):
   voting_extended_until = DateTimeLocalField(help_text = 'UTC date and time voting extended to',
                                    required=False)

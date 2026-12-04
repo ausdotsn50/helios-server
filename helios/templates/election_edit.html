@@ -14,6 +14,11 @@
     <input type="hidden" name="csrf_token" value="{{csrf_token}}" />
     <table class="pretty">
      {{election_form.as_table}}
+     <tr>
+       <th>Encryption scheme:</th>
+       <td>{{election.get_crypto_scheme_display}}<br />
+         <span class="helptext">Fixed when the election was created.</span></td>
+     </tr>
      </table>
   <div>
   <label for="">&nbsp;</label><input class="button" type="submit" value="Update" id="update_button" />

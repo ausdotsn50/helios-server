@@ -268,10 +268,10 @@ def one_election_edit(request, election):
     values = {}
     for attr_name in RELEVANT_FIELDS:
       values[attr_name] = getattr(election, attr_name)
-    election_form = forms.ElectionForm(values)
+    election_form = forms.ElectionEditForm(values)
   else:
     check_csrf(request)
-    election_form = forms.ElectionForm(request.POST)
+    election_form = forms.ElectionEditForm(request.POST)
     
     if election_form.is_valid():
       clean_data = election_form.cleaned_data
